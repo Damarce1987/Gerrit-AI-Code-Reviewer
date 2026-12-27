@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { ZkpAuditPanel } from './ZkpAuditPanel';
 
 export type HardwareCategory = 'tpm' | 'cpu' | 'gpu_npu' | 'riscv' | 'wafer';
 export type AuditLayer = 'design' | 'implementation' | 'fabrication' | 'validation';
@@ -240,13 +241,28 @@ function createEmptyAsset(category: HardwareCategory = 'tpm'): HardwareAsset {
   };
 }
 
+function normalizeAsset(item: HardwareAsset): HardwareAsset {
+  return {
+    ...item,
+    vendor: typeof item.vendor === 'string' ? item.vendor : '',
+    identifier: typeof item.identifier === 'string' ? item.identifier : '',
+    environment: typeof item.environment === 'string' ? item.environment : '',
+    firmwareOrVersion: typeof item.firmwareOrVersion === 'string' ? item.firmwareOrVersion : '',
+    evidenceRef: typeof item.evidenceRef === 'string' ? item.evidenceRef : '',
+    notes: typeof item.notes === 'string' ? item.notes : '',
+    updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString().slice(0, 10),
+    specifics: item.specifics && typeof item.specifics === 'object' ? item.specifics : {},
+  };
+}
+
 function loadAssetsFromStorage(): HardwareAsset[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return BASELINE_INVENTORY;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return parsed;
+      const valid = parsed.filter(isValidAsset).map(normalizeAsset);
+      return valid.length > 0 ? valid : BASELINE_INVENTORY;
     }
   } catch {
     // Fallback to baseline if stored JSON is corrupted
@@ -314,6 +330,7 @@ function formatSpecificSummary(asset: HardwareAsset): string {
 }
 
 export function HardwareAuditTab() {
+  const [subView, setSubView] = useState<'inventory' | 'zkp'>('inventory');
   const [assets, setAssets] = useState<HardwareAsset[]>(() => loadAssetsFromStorage());
   const [categoryFilter, setCategoryFilter] = useState<'all' | HardwareCategory>('all');
   const [layerFilter, setLayerFilter] = useState<'all' | AuditLayer>('all');
@@ -425,6 +442,8 @@ export function HardwareAuditTab() {
 
   const handleExportJson = () => {
     const payload = {
+      domain: 'hardware_audit',
+      schemaVersion: 1,
       framework: 'LUMINA Hardware & Trust Inventory',
       exportedAt: new Date().toISOString(),
       records: assets,
@@ -447,18 +466,15 @@ export function HardwareAuditTab() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.domain && parsed.domain !== 'hardware_audit') {
+        setFeedback({
+          type: 'error',
+          message: `Blocked cross-domain import: expected "hardware_audit" but received "${String(parsed.domain)}".`,
+        });
+        return;
+      }
       const list: unknown[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.records) ? parsed.records : [];
-      const valid = list.filter(isValidAsset).map((item) => ({
-        ...item,
-        vendor: typeof item.vendor === 'string' ? item.vendor : '',
-        identifier: typeof item.identifier === 'string' ? item.identifier : '',
-        environment: typeof item.environment === 'string' ? item.environment : '',
-        firmwareOrVersion: typeof item.firmwareOrVersion === 'string' ? item.firmwareOrVersion : '',
-        evidenceRef: typeof item.evidenceRef === 'string' ? item.evidenceRef : '',
-        notes: typeof item.notes === 'string' ? item.notes : '',
-        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString().slice(0, 10),
-        specifics: item.specifics && typeof item.specifics === 'object' ? item.specifics : {},
-      }));
+      const valid = list.filter(isValidAsset).map(normalizeAsset);
       if (valid.length === 0) {
         setFeedback({ type: 'error', message: 'No valid hardware records found in that file.' });
         return;
@@ -501,41 +517,71 @@ export function HardwareAuditTab() {
             Audit TPM, CPU, GPU/NPU, RISC-V, and silicon wafer records across the four LUMINA layers. Saved locally in your browser and exportable as JSON.
           </p>
         </div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportJson}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-4 py-2 rounded-lg border border-[#1F1F23] bg-[#16161A] hover:bg-[#1F1F23] text-xs font-medium text-[#E1E1E3] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Import JSON
-          </button>
-          <button
-            type="button"
-            onClick={handleExportJson}
-            className="px-4 py-2 rounded-lg border border-[#1F1F23] bg-[#16161A] hover:bg-[#1F1F23] text-xs font-medium text-[#E1E1E3] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export JSON
-          </button>
-          <button
-            type="button"
-            onClick={openNewModal}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Asset
-          </button>
-        </div>
+        {subView === 'inventory' && (
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json"
+              onChange={handleImportJson}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-4 py-2 rounded-lg border border-[#1F1F23] bg-[#16161A] hover:bg-[#1F1F23] text-xs font-medium text-[#E1E1E3] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="px-4 py-2 rounded-lg border border-[#1F1F23] bg-[#16161A] hover:bg-[#1F1F23] text-xs font-medium text-[#E1E1E3] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={openNewModal}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Asset
+            </button>
+          </div>
+        )}
       </div>
 
+      {/* Sub-view switcher: Inventory vs ZKP Integrity Panel */}
+      <div className="flex items-center gap-1 p-1 bg-[#16161A] border border-[#1F1F23] rounded-lg w-fit">
+        <button
+          type="button"
+          onClick={() => setSubView('inventory')}
+          className={cn(
+            'px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0',
+            subView === 'inventory' ? 'bg-[#0A0A0B] text-white' : 'text-[#8E9299] hover:text-[#E1E1E3]'
+          )}
+        >
+          Hardware Inventory
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubView('zkp')}
+          className={cn(
+            'px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0',
+            subView === 'zkp' ? 'bg-[#0A0A0B] text-white' : 'text-[#8E9299] hover:text-[#E1E1E3]'
+          )}
+        >
+          ZKP Integrity Panel
+        </button>
+      </div>
+
+      {subView === 'zkp' ? (
+        <ZkpAuditPanel assets={assets} />
+      ) : (
+      <>
       {/* Transient feedback banner */}
       {feedback && (
         <div
@@ -795,6 +841,8 @@ export function HardwareAuditTab() {
           })}
         </div>
       </div>
+      </>
+      )}
 
       {/* Add / Edit modal */}
       {editingAsset && (

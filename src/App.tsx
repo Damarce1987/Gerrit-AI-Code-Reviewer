@@ -15,12 +15,14 @@ import {
   FileCode,
   Sparkles,
   BookOpen,
-  HardDrive
+  HardDrive,
+  FlaskConical
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import { cn } from './lib/utils';
 import { HardwareAuditTab } from './components/HardwareAuditTab';
+import { MaterialsLabTab } from './components/MaterialsLabTab';
 
 // Types
 interface ReviewComment {
@@ -103,6 +105,7 @@ interface HistoryItem {
   diffText: string;
   result: ReviewResult;
   changeId?: string;
+  provider?: Provider;
   modelId?: string;
   modelLabel?: string;
 }
@@ -110,21 +113,56 @@ interface HistoryItem {
 interface ProviderStatus {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
+  openaiBaseUrlCustom?: boolean;
+}
+
+interface IntegrationMatrix {
+  providers: Array<{ id: string; label: string; domain: string; configured: boolean }>;
+  externalNotConnected: Array<{ id: string; label: string; domain: string }>;
+}
+
+const REVIEW_HISTORY_STORAGE_KEY = 'lumina_code_review_history_v1';
+
+function isValidHistoryItem(value: unknown): value is HistoryItem {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.id === 'string' &&
+    typeof v.timestamp === 'number' &&
+    typeof v.diffText === 'string' &&
+    Boolean(v.result && typeof v.result === 'object')
+  );
+}
+
+function loadReviewHistory(): HistoryItem[] {
+  try {
+    const raw = localStorage.getItem(REVIEW_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(isValidHistoryItem);
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return [];
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'review' | 'hardware' | 'history' | 'settings' | 'guide'>('review');
+  const [activeTab, setActiveTab] = useState<'review' | 'hardware' | 'materials' | 'history' | 'settings' | 'guide'>('review');
   const [gerritUrl, setGerritUrl] = useState('');
   const [changeId, setChangeId] = useState('');
   const [diffText, setDiffText] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
   const [reviewModelLabel, setReviewModelLabel] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(() => loadReviewHistory());
   const [error, setError] = useState<string | null>(null);
+  const [guideError, setGuideError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('gemini-2.5-flash');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
+  const [integrations, setIntegrations] = useState<IntegrationMatrix | null>(null);
 
   // Interactive Guide States
   const [selectedConcept, setSelectedConcept] = useState<string | null>(null);
@@ -135,6 +173,14 @@ export default function App() {
   const explanationKey = (topic: string) => `${selectedModel}:${topic}`;
 
   useEffect(() => {
+    try {
+      localStorage.setItem(REVIEW_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [history]);
+
+  useEffect(() => {
     let cancelled = false;
     fetch('/api/providers')
       .then((res) => (res.ok ? res.json() : null))
@@ -143,12 +189,25 @@ export default function App() {
           setProviderStatus({
             geminiConfigured: Boolean(data.geminiConfigured),
             openaiConfigured: Boolean(data.openaiConfigured),
+            openaiBaseUrlCustom: Boolean(data.openaiBaseUrlCustom),
           });
         }
       })
       .catch(() => {
         // Keep null if unavailable
       });
+
+    fetch('/api/integrations')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.providers) && Array.isArray(data.externalNotConnected)) {
+          setIntegrations(data);
+        }
+      })
+      .catch(() => {
+        // Keep null if unavailable
+      });
+
     return () => {
       cancelled = true;
     };
@@ -158,11 +217,12 @@ export default function App() {
     const key = explanationKey(topic);
     if (explanationMap[key]) {
       setSelectedConcept(topic);
+      setGuideError(null);
       return;
     }
     setIsExplaining(true);
     setSelectedConcept(topic);
-    setError(null);
+    setGuideError(null);
     try {
       const response = await fetch('/api/explain', {
         method: 'POST',
@@ -197,10 +257,20 @@ export default function App() {
       }));
     } catch (err: any) {
       console.error(err);
-      setError(err.message || 'An error occurred while fetching explanation.');
+      setGuideError(err.message || 'An error occurred while fetching explanation.');
     } finally {
       setIsExplaining(false);
     }
+  };
+
+  const handleFetchFromGerrit = () => {
+    if (!gerritUrl.trim() || !changeId.trim()) {
+      setError('Enter both a Gerrit host and Change ID to fetch a patch set.');
+      return;
+    }
+    setError(
+      'Direct Gerrit REST fetching is not connected in this server yet. Paste the git diff into the editor above, or configure an authenticated Gerrit proxy route in server.ts.'
+    );
   };
 
   const handleAnalyze = async () => {
@@ -252,9 +322,20 @@ export default function App() {
         throw new Error(errMessage);
       }
 
-      const result = JSON.parse(data.text || '{}') as ReviewResult;
+      if (data.domain && data.domain !== 'code_review') {
+        throw new Error('Blocked unexpected cross-domain response from server.');
+      }
+
+      if (!data.review && !data.text) {
+        throw new Error('Server returned an empty review payload. Please retry.');
+      }
+      const result = (data.review || JSON.parse(data.text)) as ReviewResult;
+      const returnedProvider: Provider = data.provider === 'openai' ? 'openai' : 'gemini';
+      const returnedModelId = typeof data.model === 'string' && data.model ? data.model : activeModel.id;
+      const returnedModelLabel = MODELS.find((m) => m.id === returnedModelId)?.label || returnedModelId;
+
       setReviewResult(result);
-      setReviewModelLabel(activeModel.label);
+      setReviewModelLabel(`${returnedModelLabel} (${returnedProvider})`);
 
       // Save to history
       const newHistoryItem: HistoryItem = {
@@ -263,8 +344,9 @@ export default function App() {
         diffText: diffText,
         result: result,
         changeId: changeId || undefined,
-        modelId: activeModel.id,
-        modelLabel: activeModel.label,
+        provider: returnedProvider,
+        modelId: returnedModelId,
+        modelLabel: returnedModelLabel,
       };
       setHistory(prev => [newHistoryItem, ...prev]);
     } catch (err: any) {
@@ -306,6 +388,12 @@ export default function App() {
             onClick={() => setActiveTab('hardware')} 
           />
           <NavItem 
+            icon={<FlaskConical className="w-4 h-4" />} 
+            label="Materials Lab" 
+            active={activeTab === 'materials'} 
+            onClick={() => setActiveTab('materials')} 
+          />
+          <NavItem 
             icon={<History className="w-4 h-4" />} 
             label="History" 
             active={activeTab === 'history'} 
@@ -343,6 +431,8 @@ export default function App() {
             <span className="text-[#E1E1E3] font-medium">
               {activeTab === 'hardware'
                 ? 'Hardware Audit'
+                : activeTab === 'materials'
+                ? 'Materials Lab'
                 : activeTab === 'guide'
                 ? 'Gerrit Guide'
                 : activeTab === 'review'
@@ -366,6 +456,7 @@ export default function App() {
             ['review', 'Review'],
             ['guide', 'Guide'],
             ['hardware', 'Hardware'],
+            ['materials', 'Materials'],
             ['history', 'History'],
             ['settings', 'Settings'],
           ] as const).map(([id, label]) => (
@@ -477,7 +568,11 @@ export default function App() {
                               className="w-full bg-[#0D0D0F] border border-[#1F1F23] rounded-lg px-3 py-2 text-sm focus:border-blue-500 outline-none transition-colors"
                             />
                           </div>
-                          <button className="w-full py-2 px-4 bg-[#1F1F23] hover:bg-[#2A2A30] text-[#E1E1E3] rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleFetchFromGerrit}
+                            className="w-full py-2 px-4 bg-[#1F1F23] hover:bg-[#2A2A30] text-[#E1E1E3] rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                          >
                             <ExternalLink className="w-4 h-4" />
                             Fetch from Gerrit
                           </button>
@@ -627,7 +722,13 @@ export default function App() {
                         onClick={() => {
                           setDiffText(item.diffText);
                           setReviewResult(item.result);
-                          setReviewModelLabel(item.modelLabel || null);
+                          setReviewModelLabel(
+                            item.modelLabel
+                              ? item.provider
+                                ? `${item.modelLabel} (${item.provider})`
+                                : item.modelLabel
+                              : null
+                          );
                           setChangeId(item.changeId || '');
                           setActiveTab('review');
                         }}
@@ -640,7 +741,7 @@ export default function App() {
                               </span>
                               {item.modelLabel && (
                                 <span className="text-[10px] font-mono text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
-                                  {item.modelLabel}
+                                  {item.provider ? `${item.modelLabel} (${item.provider})` : item.modelLabel}
                                 </span>
                               )}
                               <span className="text-[10px] text-[#8E9299] bg-[#0D0D0F] px-2 py-0.5 rounded border border-[#1F1F23]">
@@ -824,6 +925,11 @@ export default function App() {
                               <p className="text-xs text-[#8E9299]">Gathering concepts from Edwin's slides & Git best practices.</p>
                             </div>
                           </div>
+                        ) : guideError ? (
+                          <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-2.5 text-red-400 text-xs">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{guideError}</span>
+                          </div>
                         ) : selectedConcept && explanationMap[explanationKey(selectedConcept)] ? (
                           <div className="prose prose-invert max-w-none text-sm text-[#8E9299] space-y-3 leading-relaxed markdown-body">
                             <div className="flex items-center justify-between gap-2 border-b border-[#222226] pb-2 mb-2">
@@ -860,6 +966,22 @@ export default function App() {
                 exit={{ opacity: 0, y: -10 }}
               >
                 <HardwareAuditTab />
+              </motion.div>
+            )}
+
+            {activeTab === 'materials' && (
+              <motion.div
+                key="materials"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <MaterialsLabTab
+                  selectedModel={activeModel.id}
+                  selectedModelLabel={activeModel.label}
+                  selectedProvider={activeModel.provider}
+                  reasoningEffort={reasoningEffort}
+                />
               </motion.div>
             )}
 
@@ -1019,9 +1141,42 @@ export default function App() {
                         </span>
                         <span>{providerStatus === null ? 'Checking...' : providerStatus.openaiConfigured ? 'Configured' : 'Not Set'}</span>
                       </div>
+                      {providerStatus?.openaiBaseUrlCustom && (
+                        <p className="text-xs text-[#8E9299] pt-1">
+                          Custom OpenAI-compatible gateway URL detected via <code className="font-mono text-[#E1E1E3]">OPENAI_BASE_URL</code>.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </section>
+
+                {integrations && (
+                  <section className="space-y-4">
+                    <h3 className="text-xl font-bold">Ecosystem Integrations (Isolated Domains)</h3>
+                    <div className="bg-[#0D0D0F] border border-[#1F1F23] rounded-xl overflow-hidden divide-y divide-[#1F1F23]">
+                      {integrations.providers.map((item) => (
+                        <div key={item.id} className="px-5 py-3.5 flex items-center justify-between gap-4 text-xs">
+                          <div>
+                            <div className="text-[#E1E1E3] font-medium">{item.label}</div>
+                            <div className="text-[#8E9299] font-mono">{item.domain}</div>
+                          </div>
+                          <span className={item.configured ? 'text-emerald-400 font-medium whitespace-nowrap' : 'text-[#8E9299] whitespace-nowrap'}>
+                            {item.configured ? 'Secret Configured' : 'Not Configured'}
+                          </span>
+                        </div>
+                      ))}
+                      {integrations.externalNotConnected.map((item) => (
+                        <div key={item.id} className="px-5 py-3.5 flex items-center justify-between gap-4 text-xs">
+                          <div>
+                            <div className="text-[#E1E1E3] font-medium">{item.label}</div>
+                            <div className="text-[#8E9299] font-mono">{item.domain}</div>
+                          </div>
+                          <span className="text-amber-400/90 whitespace-nowrap">Not Connected</span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </motion.div>
             )}
           </AnimatePresence>
