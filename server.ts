@@ -500,6 +500,75 @@ async function startServer() {
     }
   });
 
+  // Isolated server-side CoinMarketCap proxy (never exposes CMC_API_KEY to browser)
+  app.get("/api/market/quote", async (req, res) => {
+    const apiKey = (process.env.CMC_API_KEY || "").trim();
+    if (!apiKey) {
+      return res.status(400).json({
+        error: "CMC_API_KEY is not configured in Secrets. Add it there (never hardcode keys in source code).",
+        code: "MISSING_CMC_API_KEY",
+      });
+    }
+
+    const rawSymbol = typeof req.query.symbol === "string" ? req.query.symbol.trim().toUpperCase() : "SOL";
+    if (!/^[A-Z0-9]{1,12}$/.test(rawSymbol)) {
+      return res.status(400).json({
+        error: "Invalid symbol format. Use 1–12 alphanumeric characters (e.g., SOL, ETH, BTC).",
+      });
+    }
+
+    try {
+      const url = new URL("https://pro-api.coinmarketcap.com/v2/cryptocurrency/quotes/latest");
+      url.searchParams.set("symbol", rawSymbol);
+      url.searchParams.set("convert", "USD");
+
+      const response = await withTimeout(
+        fetch(url.toString(), {
+          headers: {
+            "X-CMC_PRO_API_KEY": apiKey,
+            Accept: "application/json",
+          },
+        }),
+        15000,
+        "CoinMarketCap API"
+      );
+
+      const data: any = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return res.status(response.status).json({
+          error: data?.status?.error_message || `CoinMarketCap API returned HTTP ${response.status}.`,
+          status: response.status,
+        });
+      }
+
+      const entries = Array.isArray(data?.data?.[rawSymbol]) ? data.data[rawSymbol] : [];
+      const first = entries[0];
+      if (!first) {
+        return res.status(404).json({
+          error: `No market quote returned for symbol "${rawSymbol}".`,
+        });
+      }
+
+      const usd = first?.quote?.USD || {};
+      return res.json({
+        domain: "market_data",
+        provider: "coinmarketcap",
+        symbol: rawSymbol,
+        name: first.name,
+        priceUsd: typeof usd.price === "number" ? usd.price : null,
+        percentChange24h: typeof usd.percent_change_24h === "number" ? usd.percent_change_24h : null,
+        volume24h: typeof usd.volume_24h === "number" ? usd.volume_24h : null,
+        marketCapUsd: typeof usd.market_cap === "number" ? usd.market_cap : null,
+        lastUpdated: usd.last_updated || null,
+      });
+    } catch (err: any) {
+      const status = typeof err?.status === "number" ? err.status : 502;
+      return res.status(status).json({
+        error: err?.message || "Failed to contact CoinMarketCap API.",
+      });
+    }
+  });
+
   app.post("/api/review", async (req, res) => {
     const { diffText, model, reasoningEffort } = req.body || {};
 

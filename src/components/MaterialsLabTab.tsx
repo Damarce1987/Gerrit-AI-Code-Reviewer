@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,10 +10,11 @@ import {
 } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { cn } from '../lib/utils';
+import { MaterialsCalculatorsPanel } from './MaterialsCalculatorsPanel';
 
 type Provider = 'gemini' | 'openai';
 type ReasoningEffort = 'low' | 'medium' | 'high';
-type LabMode = 'equations' | 'supply_chain';
+type LabMode = 'equations' | 'supply_chain' | 'calculators';
 
 interface MaterialResearchRecord {
   id: string;
@@ -309,6 +310,30 @@ export function MaterialsLabTab({
     URL.revokeObjectURL(url);
   };
 
+  const traceabilityStats = useMemo(() => {
+    let documentedStagesCount = 0;
+    let stagesWithVerificationCount = 0;
+    let equationsCount = 0;
+
+    for (const rec of scRecords) {
+      const stages = Array.isArray(rec.data?.supplyChainStages) ? rec.data.supplyChainStages : [];
+      documentedStagesCount += stages.length;
+      for (const stage of stages) {
+        if (typeof stage?.verificationMethod === 'string' && stage.verificationMethod.trim().length > 0) {
+          stagesWithVerificationCount += 1;
+        }
+      }
+      equationsCount += Array.isArray(rec.data?.equations) ? rec.data.equations.length : 0;
+    }
+
+    return {
+      supplyChainQueriesCount: scRecords.length,
+      documentedStagesCount,
+      stagesWithVerificationCount,
+      equationsCount,
+    };
+  }, [scRecords]);
+
   const activeCount = mode === 'equations' ? records.length : scRecords.length;
 
   return (
@@ -329,25 +354,27 @@ export function MaterialsLabTab({
             <span aria-hidden="true"> · </span>
             <span className="capitalize">{selectedProvider}</span>
           </span>
-          <button
-            type="button"
-            disabled={activeCount === 0}
-            onClick={handleExportJson}
-            className={cn(
-              'px-4 py-2 rounded-lg border border-[#1F1F23] text-xs font-medium transition-colors flex items-center gap-2 whitespace-nowrap shrink-0',
-              activeCount === 0
-                ? 'bg-[#0D0D0F] text-[#52525B] cursor-not-allowed'
-                : 'bg-[#16161A] hover:bg-[#1F1F23] text-[#E1E1E3]'
-            )}
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export JSON
-          </button>
+          {mode !== 'calculators' && (
+            <button
+              type="button"
+              disabled={activeCount === 0}
+              onClick={handleExportJson}
+              className={cn(
+                'px-4 py-2 rounded-lg border border-[#1F1F23] text-xs font-medium transition-colors flex items-center gap-2 whitespace-nowrap shrink-0',
+                activeCount === 0
+                  ? 'bg-[#0D0D0F] text-[#52525B] cursor-not-allowed'
+                  : 'bg-[#16161A] hover:bg-[#1F1F23] text-[#E1E1E3]'
+              )}
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export JSON
+            </button>
+          )}
         </div>
       </div>
 
       {/* Mode Switcher */}
-      <div className="flex items-center gap-1 p-1 bg-[#16161A] border border-[#1F1F23] rounded-lg w-fit">
+      <div className="flex flex-wrap items-center gap-1 p-1 bg-[#16161A] border border-[#1F1F23] rounded-lg w-fit">
         <button
           type="button"
           onClick={() => {
@@ -374,8 +401,31 @@ export function MaterialsLabTab({
         >
           Supply Chain API
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMode('calculators');
+            setError(null);
+          }}
+          className={cn(
+            'px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0',
+            mode === 'calculators' ? 'bg-[#0A0A0B] text-white' : 'text-[#8E9299] hover:text-[#E1E1E3]'
+          )}
+        >
+          Live Equations & Metrics
+        </button>
       </div>
 
+      {mode === 'calculators' ? (
+        <MaterialsCalculatorsPanel
+          stats={traceabilityStats}
+          onSendToNotes={(contextText) => {
+            setMaterialContext((prev) => (prev.trim() ? `${prev.trim()}\n\n${contextText}` : contextText));
+            setMode('equations');
+            setError(null);
+          }}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <div className="lg:col-span-2 space-y-4">
           {mode === 'equations' ? (
@@ -740,6 +790,7 @@ export function MaterialsLabTab({
           )}
         </aside>
       </div>
+      )}
     </div>
   );
 }
