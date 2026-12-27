@@ -14,11 +14,13 @@ import {
   Cpu,
   FileCode,
   Sparkles,
-  BookOpen
+  BookOpen,
+  HardDrive
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import { cn } from './lib/utils';
+import { HardwareAuditTab } from './components/HardwareAuditTab';
 
 // Types
 interface ReviewComment {
@@ -34,32 +36,127 @@ interface ReviewResult {
   score: number; // -2 to +2
 }
 
+type Provider = 'gemini' | 'openai';
+type ReasoningEffort = 'low' | 'medium' | 'high';
+
+interface ModelOption {
+  id: string;
+  label: string;
+  provider: Provider;
+  providerLabel: string;
+  badge: string;
+  badgeClass: string;
+  description: string;
+}
+
+const MODELS: ModelOption[] = [
+  {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
+    provider: 'gemini',
+    providerLabel: 'Gemini',
+    badge: 'Fast / Default',
+    badgeClass: 'bg-green-500/10 text-green-400 border-green-500/20',
+    description: 'Optimized, fast model suitable for standard review feedback and summaries.',
+  },
+  {
+    id: 'gemini-2.5-pro',
+    label: 'Gemini 2.5 Pro',
+    provider: 'gemini',
+    providerLabel: 'Gemini',
+    badge: 'Pro Reasoning',
+    badgeClass: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
+    description: 'Advanced coding model with strong comprehension and logic validation.',
+  },
+  {
+    id: 'gpt-6-luna',
+    label: 'GPT-6 Luna',
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    badge: 'Ultra Fast',
+    badgeClass: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20',
+    description: 'High-speed, cost-efficient GPT-6 tier for quick diffs and routine checks.',
+  },
+  {
+    id: 'gpt-6.2-sol',
+    label: 'GPT-6.2 Sol',
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    badge: 'Coding Balance',
+    badgeClass: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
+    description: 'Balanced GPT-6 workhorse tailored for agentic coding and deep code review.',
+  },
+  {
+    id: 'gpt-6.3-astra',
+    label: 'GPT-6.3 Astra',
+    provider: 'openai',
+    providerLabel: 'OpenAI',
+    badge: 'Flagship',
+    badgeClass: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
+    description: 'OpenAI flagship model for deep reasoning, oracle logic audits, and complex reviews.',
+  },
+];
+
 interface HistoryItem {
   id: string;
   timestamp: number;
   diffText: string;
   result: ReviewResult;
   changeId?: string;
+  modelId?: string;
+  modelLabel?: string;
+}
+
+interface ProviderStatus {
+  geminiConfigured: boolean;
+  openaiConfigured: boolean;
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'review' | 'history' | 'settings' | 'guide'>('review');
+  const [activeTab, setActiveTab] = useState<'review' | 'hardware' | 'history' | 'settings' | 'guide'>('review');
   const [gerritUrl, setGerritUrl] = useState('');
   const [changeId, setChangeId] = useState('');
   const [diffText, setDiffText] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null);
+  const [reviewModelLabel, setReviewModelLabel] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('gemini-2.5-flash');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
 
   // Interactive Guide States
   const [selectedConcept, setSelectedConcept] = useState<string | null>(null);
   const [explanationMap, setExplanationMap] = useState<Record<string, string>>({});
   const [isExplaining, setIsExplaining] = useState(false);
 
+  const activeModel = MODELS.find((m) => m.id === selectedModel) || MODELS[0];
+  const explanationKey = (topic: string) => `${selectedModel}:${topic}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/providers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setProviderStatus({
+            geminiConfigured: Boolean(data.geminiConfigured),
+            openaiConfigured: Boolean(data.openaiConfigured),
+          });
+        }
+      })
+      .catch(() => {
+        // Keep null if unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleExplainConcept = async (topic: string) => {
-    if (explanationMap[topic]) {
+    const key = explanationKey(topic);
+    if (explanationMap[key]) {
       setSelectedConcept(topic);
       return;
     }
@@ -75,6 +172,7 @@ export default function App() {
         body: JSON.stringify({
           topic,
           model: selectedModel,
+          reasoningEffort,
         }),
       });
 
@@ -95,7 +193,7 @@ export default function App() {
 
       setExplanationMap(prev => ({
         ...prev,
-        [topic]: data.text || 'No explanation generated.'
+        [key]: data.text || 'No explanation generated.'
       }));
     } catch (err: any) {
       console.error(err);
@@ -114,6 +212,7 @@ export default function App() {
     setIsAnalyzing(true);
     setError(null);
     setReviewResult(null);
+    setReviewModelLabel(null);
 
     try {
       const response = await fetch('/api/review', {
@@ -124,6 +223,7 @@ export default function App() {
         body: JSON.stringify({
           diffText,
           model: selectedModel,
+          reasoningEffort,
         }),
       });
 
@@ -140,8 +240,11 @@ export default function App() {
 
       if (!response.ok) {
         const errMessage = data.error || 'An error occurred during code analysis.';
+        if (data.code === 'MISSING_OPENAI_KEY') {
+          throw new Error('OPENAI_API_KEY is not configured in Secrets. Add it to use OpenAI GPT-6 models, or switch back to Gemini in Settings.');
+        }
         if (response.status === 403 || data.status === 403 || data.code === 403 || errMessage.toLowerCase().includes('permission')) {
-          throw new Error('PERMISSION_DENIED: The API key does not have permission for this model or is invalid. Please try switching to the standard model (gemini-2.5-flash) or configure a valid GEMINI_API_KEY.');
+          throw new Error(`PERMISSION_DENIED: The ${activeModel.providerLabel} API key does not have permission for ${activeModel.label} or is invalid. Try switching models in Settings or checking your Secrets.`);
         }
         if (response.status === 503 || data.status === 503 || data.code === 503 || errMessage.toLowerCase().includes('demand') || errMessage.toLowerCase().includes('unavailable')) {
           throw new Error('SERVICE_UNAVAILABLE: The selected model is currently experiencing high demand or is temporarily unavailable. Please try again in a few moments, or select a different model in Settings.');
@@ -151,6 +254,7 @@ export default function App() {
 
       const result = JSON.parse(data.text || '{}') as ReviewResult;
       setReviewResult(result);
+      setReviewModelLabel(activeModel.label);
 
       // Save to history
       const newHistoryItem: HistoryItem = {
@@ -158,7 +262,9 @@ export default function App() {
         timestamp: Date.now(),
         diffText: diffText,
         result: result,
-        changeId: changeId || undefined
+        changeId: changeId || undefined,
+        modelId: activeModel.id,
+        modelLabel: activeModel.label,
       };
       setHistory(prev => [newHistoryItem, ...prev]);
     } catch (err: any) {
@@ -194,6 +300,12 @@ export default function App() {
             onClick={() => setActiveTab('guide')} 
           />
           <NavItem 
+            icon={<HardDrive className="w-4 h-4" />} 
+            label="Hardware Audit" 
+            active={activeTab === 'hardware'} 
+            onClick={() => setActiveTab('hardware')} 
+          />
+          <NavItem 
             icon={<History className="w-4 h-4" />} 
             label="History" 
             active={activeTab === 'history'} 
@@ -208,12 +320,15 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-[#1F1F23]">
-          <div className="bg-[#16161A] rounded-xl p-4 border border-[#1F1F23]">
-            <p className="text-xs text-[#8E9299] mb-1 uppercase tracking-wider font-semibold">Model Active</p>
-            <div className="flex items-center gap-2 text-sm text-green-400 font-mono text-xs">
-              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-              {selectedModel === 'gemini-2.5-flash' ? 'Gemini 2.5 Flash' : 'Gemini 2.5 Pro'}
+          <div className="bg-[#16161A] rounded-xl p-4 border border-[#1F1F23] space-y-2">
+            <p className="text-xs text-[#8E9299] uppercase tracking-wider font-semibold">Model Active</p>
+            <div className="flex items-center gap-2 text-green-400 font-mono text-xs">
+              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse shrink-0" />
+              <span className="truncate">{activeModel.label}</span>
             </div>
+            <p className="text-[11px] text-[#8E9299]">
+              Provider: <span className="text-[#E1E1E3] font-medium">{activeModel.providerLabel}</span>
+            </p>
           </div>
         </div>
       </aside>
@@ -225,7 +340,17 @@ export default function App() {
           <div className="flex items-center gap-2 text-[#8E9299] text-sm">
             <span>Dashboard</span>
             <ChevronRight className="w-4 h-4" />
-            <span className="text-[#E1E1E3] font-medium capitalize">{activeTab}</span>
+            <span className="text-[#E1E1E3] font-medium">
+              {activeTab === 'hardware'
+                ? 'Hardware Audit'
+                : activeTab === 'guide'
+                ? 'Gerrit Guide'
+                : activeTab === 'review'
+                ? 'New Review'
+                : activeTab === 'history'
+                ? 'History'
+                : 'Settings'}
+            </span>
           </div>
           <div className="flex items-center gap-4">
             <button className="p-2 hover:bg-[#1F1F23] rounded-lg transition-colors">
@@ -234,6 +359,29 @@ export default function App() {
             <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-blue-600 to-purple-600" />
           </div>
         </header>
+
+        {/* Mobile tab navigation */}
+        <nav className="md:hidden flex items-center gap-1 px-4 py-2 border-b border-[#1F1F23] bg-[#0D0D0F] overflow-x-auto">
+          {([
+            ['review', 'Review'],
+            ['guide', 'Guide'],
+            ['hardware', 'Hardware'],
+            ['history', 'History'],
+            ['settings', 'Settings'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={cn(
+                'px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors',
+                activeTab === id ? 'bg-blue-600/15 text-blue-400' : 'text-[#8E9299] hover:text-white'
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
 
         <div className="flex-1 p-8 max-w-6xl mx-auto w-full">
           <AnimatePresence mode="wait">
@@ -290,7 +438,7 @@ export default function App() {
                           {isAnalyzing ? (
                             <>
                               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                              Analyzing with Gemini...
+                              Analyzing with {activeModel.label}...
                             </>
                           ) : (
                             <>
@@ -379,8 +527,15 @@ export default function App() {
                       animate={{ opacity: 1, y: 0 }}
                       className="space-y-6"
                     >
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xl font-bold">Review Summary</h3>
+                      <div className="flex items-center justify-between flex-wrap gap-3">
+                        <div className="flex items-center gap-3">
+                          <h3 className="text-xl font-bold">Review Summary</h3>
+                          {reviewModelLabel && (
+                            <span className="text-xs font-mono text-[#8E9299] bg-[#16161A] border border-[#1F1F23] px-2.5 py-1 rounded-md">
+                              {reviewModelLabel}
+                            </span>
+                          )}
+                        </div>
                         <div className={cn(
                           "px-4 py-1.5 rounded-full text-sm font-bold flex items-center gap-2",
                           reviewResult.score >= 1 ? "bg-green-500/10 text-green-400 border border-green-500/20" :
@@ -472,16 +627,22 @@ export default function App() {
                         onClick={() => {
                           setDiffText(item.diffText);
                           setReviewResult(item.result);
+                          setReviewModelLabel(item.modelLabel || null);
                           setChangeId(item.changeId || '');
                           setActiveTab('review');
                         }}
                       >
                         <div className="flex items-start justify-between mb-4">
                           <div className="space-y-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-sm font-bold text-[#E1E1E3]">
                                 {item.changeId ? `Change ${item.changeId}` : 'Manual Diff Analysis'}
                               </span>
+                              {item.modelLabel && (
+                                <span className="text-[10px] font-mono text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
+                                  {item.modelLabel}
+                                </span>
+                              )}
                               <span className="text-[10px] text-[#8E9299] bg-[#0D0D0F] px-2 py-0.5 rounded border border-[#1F1F23]">
                                 {new Date(item.timestamp).toLocaleString()}
                               </span>
@@ -636,7 +797,7 @@ export default function App() {
                               className="w-full py-2 px-3 rounded-lg bg-blue-600/10 hover:bg-blue-600 text-blue-400 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
                             >
                               <Sparkles className="w-3.5 h-3.5" />
-                              Ask Gemini Deep-Dive
+                              Ask {activeModel.providerLabel} Deep-Dive
                             </button>
                           </div>
                         ))}
@@ -659,14 +820,17 @@ export default function App() {
                           <div className="flex flex-col items-center justify-center h-full text-center space-y-4">
                             <div className="w-10 h-10 border-2 border-purple-500/30 border-t-purple-500 rounded-full animate-spin" />
                             <div className="space-y-1">
-                              <p className="text-sm font-medium text-[#E1E1E3]">Gemini is writing explanation...</p>
+                              <p className="text-sm font-medium text-[#E1E1E3]">{activeModel.label} is writing explanation...</p>
                               <p className="text-xs text-[#8E9299]">Gathering concepts from Edwin's slides & Git best practices.</p>
                             </div>
                           </div>
-                        ) : selectedConcept && explanationMap[selectedConcept] ? (
+                        ) : selectedConcept && explanationMap[explanationKey(selectedConcept)] ? (
                           <div className="prose prose-invert max-w-none text-sm text-[#8E9299] space-y-3 leading-relaxed markdown-body">
-                            <h4 className="text-[#E1E1E3] font-bold text-base border-b border-[#222226] pb-2 mb-2">{selectedConcept}</h4>
-                            <Markdown>{explanationMap[selectedConcept]}</Markdown>
+                            <div className="flex items-center justify-between gap-2 border-b border-[#222226] pb-2 mb-2">
+                              <h4 className="text-[#E1E1E3] font-bold text-base">{selectedConcept}</h4>
+                              <span className="text-[10px] font-mono text-blue-400 shrink-0">{activeModel.label}</span>
+                            </div>
+                            <Markdown>{explanationMap[explanationKey(selectedConcept)]}</Markdown>
                           </div>
                         ) : (
                           <div className="flex flex-col items-center justify-center h-full text-center p-6 space-y-3">
@@ -676,7 +840,7 @@ export default function App() {
                             <div>
                               <h4 className="text-sm font-semibold text-[#E1E1E3]">Ready to Explain</h4>
                               <p className="text-xs text-[#8E9299] mt-1">
-                                Click any <strong>Ask Gemini Deep-Dive</strong> button on a concept card to get detailed Git commands, troubleshooting tips, and best practices.
+                                Click any <strong>Ask {activeModel.providerLabel} Deep-Dive</strong> button on a concept card to get detailed Git commands, troubleshooting tips, and best practices.
                               </p>
                             </div>
                           </div>
@@ -685,6 +849,17 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              </motion.div>
+            )}
+
+            {activeTab === 'hardware' && (
+              <motion.div
+                key="hardware"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <HardwareAuditTab />
               </motion.div>
             )}
 
@@ -723,44 +898,92 @@ export default function App() {
                 </section>
 
                 <section className="space-y-4">
-                  <h3 className="text-xl font-bold">Model Selection</h3>
-                  <div className="bg-[#16161A] border border-[#1F1F23] rounded-2xl p-6 space-y-4">
+                  <h3 className="text-xl font-bold">Model Selection (Multi-Provider)</h3>
+                  <div className="bg-[#16161A] border border-[#1F1F23] rounded-2xl p-6 space-y-6">
                     <p className="text-sm text-[#8E9299]">
-                      Choose the Gemini model for code reviews. Standard model is free and fast, while Pro provides advanced code reasoning.
+                      Model-agnostic engine: switch between Google Gemini and OpenAI GPT-6 models for code reviews and second-opinion audits.
                     </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div 
-                        onClick={() => setSelectedModel('gemini-2.5-flash')}
-                        className={cn(
-                          "border p-4 rounded-xl cursor-pointer transition-all",
-                          selectedModel === 'gemini-2.5-flash' 
-                            ? "border-blue-500 bg-blue-500/5 text-white animate-pulse" 
-                            : "border-[#1F1F23] bg-[#0D0D0F] hover:bg-[#16161A] text-[#8E9299]"
-                        )}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="font-bold text-sm">Gemini 2.5 Flash</span>
-                          <span className="text-[10px] bg-green-500/10 text-green-400 border border-green-500/20 px-2 py-0.5 rounded uppercase font-bold">Free / Fast</span>
-                        </div>
-                        <p className="text-xs">Highly optimized, super fast model suitable for standard review feedback and summaries.</p>
-                      </div>
 
-                      <div 
-                        onClick={() => setSelectedModel('gemini-2.5-pro')}
-                        className={cn(
-                          "border p-4 rounded-xl cursor-pointer transition-all",
-                          selectedModel === 'gemini-2.5-pro' 
-                            ? "border-blue-500 bg-blue-500/5 text-white" 
-                            : "border-[#1F1F23] bg-[#0D0D0F] hover:bg-[#16161A] text-[#8E9299]"
-                        )}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="font-bold text-sm">Gemini 2.5 Pro</span>
-                          <span className="text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded uppercase font-bold">Paid / Pro</span>
-                        </div>
-                        <p className="text-xs">Advanced coding model with superior code comprehension and logic validation. Requires enabling Paid Models.</p>
+                    <div className="space-y-3">
+                      <h4 className="text-xs uppercase tracking-wider font-bold text-[#8E9299]">Google Gemini</h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {MODELS.filter((m) => m.provider === 'gemini').map((model) => (
+                          <div
+                            key={model.id}
+                            onClick={() => setSelectedModel(model.id)}
+                            className={cn(
+                              "border p-4 rounded-xl cursor-pointer transition-all",
+                              selectedModel === model.id
+                                ? "border-blue-500 bg-blue-500/5 text-white"
+                                : "border-[#1F1F23] bg-[#0D0D0F] hover:bg-[#16161A] text-[#8E9299]"
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <span className="font-bold text-sm">{model.label}</span>
+                              <span className={cn("text-[10px] border px-2 py-0.5 rounded uppercase font-bold whitespace-nowrap", model.badgeClass)}>
+                                {model.badge}
+                              </span>
+                            </div>
+                            <p className="text-xs">{model.description}</p>
+                          </div>
+                        ))}
                       </div>
                     </div>
+
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs uppercase tracking-wider font-bold text-[#8E9299]">OpenAI GPT-6 (Responses API)</h4>
+                        {providerStatus && !providerStatus.openaiConfigured && (
+                          <span className="text-[10px] text-amber-400 font-mono">Requires OPENAI_API_KEY</span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        {MODELS.filter((m) => m.provider === 'openai').map((model) => (
+                          <div
+                            key={model.id}
+                            onClick={() => setSelectedModel(model.id)}
+                            className={cn(
+                              "border p-4 rounded-xl cursor-pointer transition-all",
+                              selectedModel === model.id
+                                ? "border-blue-500 bg-blue-500/5 text-white"
+                                : "border-[#1F1F23] bg-[#0D0D0F] hover:bg-[#16161A] text-[#8E9299]"
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <span className="font-bold text-sm">{model.label}</span>
+                            </div>
+                            <span className={cn("inline-block text-[10px] border px-2 py-0.5 rounded uppercase font-bold mb-2", model.badgeClass)}>
+                              {model.badge}
+                            </span>
+                            <p className="text-xs">{model.description}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {activeModel.provider === 'openai' && (
+                      <div className="pt-4 border-t border-[#1F1F23] space-y-2">
+                        <label className="text-xs uppercase tracking-wider font-bold text-[#8E9299] block">
+                          GPT-6 Reasoning Effort
+                        </label>
+                        <div className="flex gap-2">
+                          {(['low', 'medium', 'high'] as ReasoningEffort[]).map((level) => (
+                            <button
+                              key={level}
+                              onClick={() => setReasoningEffort(level)}
+                              className={cn(
+                                "px-4 py-1.5 rounded-lg text-xs font-semibold capitalize border transition-all",
+                                reasoningEffort === level
+                                  ? "border-blue-500 bg-blue-500/10 text-blue-400"
+                                  : "border-[#1F1F23] bg-[#0D0D0F] text-[#8E9299] hover:text-white"
+                              )}
+                            >
+                              {level}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </section>
 
@@ -768,12 +991,34 @@ export default function App() {
                   <h3 className="text-xl font-bold">API Configuration</h3>
                   <div className="bg-[#16161A] border border-[#1F1F23] rounded-2xl p-6 space-y-4">
                     <p className="text-sm text-[#8E9299]">
-                      The Gemini API key is managed via the AI Studio Secrets panel. 
-                      Ensure <code className="bg-[#0D0D0F] px-1.5 py-0.5 rounded text-blue-400">GEMINI_API_KEY</code> is set.
+                      API keys are managed exclusively on the server via the AI Studio Secrets panel.
                     </p>
-                    <div className="flex items-center gap-2 text-xs font-mono text-green-400 bg-green-400/5 border border-green-400/20 p-3 rounded-lg">
-                      <CheckCircle2 className="w-4 h-4" />
-                      API Key detected and validated.
+                    <div className="space-y-2">
+                      <div className={cn(
+                        "flex items-center justify-between gap-2 text-xs font-mono border p-3 rounded-lg",
+                        providerStatus?.geminiConfigured
+                          ? "text-green-400 bg-green-400/5 border-green-400/20"
+                          : "text-amber-400 bg-amber-400/5 border-amber-400/20"
+                      )}>
+                        <span className="flex items-center gap-2">
+                          {providerStatus?.geminiConfigured ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                          GEMINI_API_KEY
+                        </span>
+                        <span>{providerStatus === null ? 'Checking...' : providerStatus.geminiConfigured ? 'Configured' : 'Not Set'}</span>
+                      </div>
+
+                      <div className={cn(
+                        "flex items-center justify-between gap-2 text-xs font-mono border p-3 rounded-lg",
+                        providerStatus?.openaiConfigured
+                          ? "text-green-400 bg-green-400/5 border-green-400/20"
+                          : "text-[#8E9299] bg-[#0D0D0F] border-[#1F1F23]"
+                      )}>
+                        <span className="flex items-center gap-2">
+                          {providerStatus?.openaiConfigured ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                          OPENAI_API_KEY (Optional — GPT-6)
+                        </span>
+                        <span>{providerStatus === null ? 'Checking...' : providerStatus.openaiConfigured ? 'Configured' : 'Not Set'}</span>
+                      </div>
                     </div>
                   </div>
                 </section>
